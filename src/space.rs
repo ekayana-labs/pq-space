@@ -15,16 +15,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use aws_lc_rs::aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM, NONCE_LEN};
-use aws_lc_rs::digest;
-use aws_lc_rs::hkdf;
-use aws_lc_rs::kem;
 use pq_ucan::codec::{put_uvarint, read_uvarint};
 use pq_ucan::command::Command;
 use pq_ucan::did::Did;
 use pq_ucan::Ipld;
 use zeroize::Zeroizing;
 
+use crate::backend::{self, KemSecret, NONCE_LEN};
 use crate::error::Error;
 
 /// Length in bytes of the key a blob is encrypted under.
@@ -81,8 +78,8 @@ impl Format {
 }
 
 // FIPS 203 lays a decapsulation key out as dk_pke || ek || H(ek) || z,
-// where H is SHA3-256 and dk_pke is 1536 bytes for ML-KEM-1024. aws-lc-rs
-// cannot hand back the encapsulation key of a decapsulation key built
+// where H is SHA3-256 and dk_pke is 1536 bytes for ML-KEM-1024. A backend
+// may not hand back the encapsulation key of a decapsulation key built
 // from raw bytes, so it is read from this slot instead.
 const ENCAPSULATION_KEY_START: usize = 1536;
 const ENCAPSULATION_KEY_END: usize = ENCAPSULATION_KEY_START + ENCAPSULATION_KEY_LEN;
@@ -93,7 +90,7 @@ const ENCAPSULATION_KEY_HASH_END: usize = ENCAPSULATION_KEY_END + 32;
 /// The decapsulation key stays with its owner. Only the encapsulation key
 /// is shared.
 pub struct SpaceKeyPair {
-    decapsulation_key: kem::DecapsulationKey,
+    decapsulation_key: KemSecret,
     encapsulation_key: Vec<u8>,
 }
 
@@ -106,19 +103,26 @@ impl fmt::Debug for SpaceKeyPair {
 impl SpaceKeyPair {
     /// Generate a fresh ML-KEM-1024 key pair.
     pub fn generate() -> Result<Self, Error> {
-        let decapsulation_key =
-            kem::DecapsulationKey::generate(&kem::ML_KEM_1024).map_err(|_| Error::Crypto)?;
-        let encapsulation_key = decapsulation_key
-            .encapsulation_key()
-            .map_err(|_| Error::Crypto)?
-            .key_bytes()
-            .map_err(|_| Error::Crypto)?
-            .as_ref()
-            .to_vec();
+        let (decapsulation_key, encapsulation_key) = KemSecret::generate()?;
         Ok(SpaceKeyPair {
             decapsulation_key,
             encapsulation_key,
         })
+    }
+
+    /// Derive the key pair from a 64 byte seed (FIPS 203, `d || z`).
+    ///
+    /// The same seed always gives the same key pair, so a holder who can
+    /// reproduce the seed needs no stored key. The seed is as secret as
+    /// the decapsulation key.
+    #[cfg(all(feature = "pure", not(feature = "aws-lc")))]
+    #[must_use]
+    pub fn from_seed(seed: &[u8; 64]) -> Self {
+        let (decapsulation_key, encapsulation_key) = KemSecret::from_seed(seed);
+        SpaceKeyPair {
+            decapsulation_key,
+            encapsulation_key,
+        }
     }
 
     /// Reconstruct from [`SpaceKeyPair::decapsulation_key_bytes`].
@@ -134,13 +138,12 @@ impl SpaceKeyPair {
             (Some(key), Some(hash)) if bytes.len() == DECAPSULATION_KEY_LEN => (key, hash),
             _ => return Err(Error::Encoding("decapsulation key must be 3168 bytes")),
         };
-        if digest::digest(&digest::SHA3_256, encapsulation_key).as_ref() != hash {
+        if backend::sha3_256(encapsulation_key) != hash {
             return Err(Error::Encoding(
                 "decapsulation key fails its encapsulation key hash",
             ));
         }
-        let decapsulation_key =
-            kem::DecapsulationKey::new(&kem::ML_KEM_1024, bytes).map_err(|_| Error::Crypto)?;
+        let decapsulation_key = KemSecret::from_bytes(bytes)?;
         Ok(SpaceKeyPair {
             decapsulation_key,
             encapsulation_key: encapsulation_key.to_vec(),
@@ -150,13 +153,7 @@ impl SpaceKeyPair {
     /// The raw decapsulation key, 3168 bytes. It is secret and it is the
     /// only thing that opens a wrap, so the copy wipes itself when dropped.
     pub fn decapsulation_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>, Error> {
-        Ok(Zeroizing::new(
-            self.decapsulation_key
-                .key_bytes()
-                .map_err(|_| Error::Crypto)?
-                .as_ref()
-                .to_vec(),
-        ))
+        self.decapsulation_key.to_bytes()
     }
 
     /// The raw encapsulation key, 1568 bytes, which a wrapper needs.
@@ -227,18 +224,16 @@ fn derive_wrap_key(
     encapsulation_key: &[u8],
     kem_ciphertext: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>, Error> {
-    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(shared_secret);
-    let key_hash = digest::digest(&digest::SHA256, encapsulation_key);
-    let ciphertext_hash = digest::digest(&digest::SHA256, kem_ciphertext);
+    let key_hash = backend::sha256(encapsulation_key);
+    let ciphertext_hash = backend::sha256(kem_ciphertext);
     let v1: [&[u8]; 1] = [HKDF_INFO_V1];
-    let v2: [&[u8]; 3] = [HKDF_INFO_V2, key_hash.as_ref(), ciphertext_hash.as_ref()];
+    let v2: [&[u8]; 3] = [HKDF_INFO_V2, &key_hash, &ciphertext_hash];
     let info: &[&[u8]] = match format {
         Format::V1 => &v1,
         Format::V2 => &v2,
     };
-    let okm = prk.expand(info, &AES_256_GCM).map_err(|_| Error::Crypto)?;
     let mut key = Zeroizing::new([0u8; 32]);
-    okm.fill(&mut key[..]).map_err(|_| Error::Crypto)?;
+    backend::hkdf_sha256(&[], shared_secret, info, &mut key[..])?;
     Ok(key)
 }
 
@@ -291,35 +286,26 @@ impl WrappedContentKey {
         if recipient_encapsulation_key.len() != ENCAPSULATION_KEY_LEN {
             return Err(Error::Encoding("encapsulation key must be 1568 bytes"));
         }
-        let encapsulation_key =
-            kem::EncapsulationKey::new(&kem::ML_KEM_1024, recipient_encapsulation_key)
-                .map_err(|_| Error::Crypto)?;
-        let (ciphertext, shared_secret) =
-            encapsulation_key.encapsulate().map_err(|_| Error::Crypto)?;
-
+        let (kem_ciphertext, shared_secret) = backend::encapsulate(recipient_encapsulation_key)?;
         let wrap_key = derive_wrap_key(
             Format::V2,
-            shared_secret.as_ref(),
+            &shared_secret[..],
             recipient_encapsulation_key,
-            ciphertext.as_ref(),
+            &kem_ciphertext,
         )?;
-        let aead_key =
-            RandomizedNonceKey::new(&AES_256_GCM, &wrap_key[..]).map_err(|_| Error::Crypto)?;
 
+        // The wrap key is fresh for every wrap, so a random nonce cannot repeat under it.
+        let mut nonce = [0u8; NONCE_LEN];
+        backend::random(&mut nonce)?;
         // The buffer holds the key in the clear until it is sealed, so it is
         // wiped even when sealing fails.
         let mut sealed_key = Zeroizing::new(content_key.to_vec());
-        let nonce = aead_key
-            .seal_in_place_append_tag(Aad::from(aad), &mut *sealed_key)
-            .map_err(|_| Error::Crypto)?;
-
-        let mut nonce_bytes = [0u8; NONCE_LEN];
-        nonce_bytes.copy_from_slice(nonce.as_ref());
+        backend::aes_seal(&wrap_key, nonce, aad, &mut sealed_key)?;
 
         Ok(WrappedContentKey {
             format: Format::V2,
-            kem_ciphertext: ciphertext.as_ref().to_vec(),
-            nonce: nonce_bytes,
+            kem_ciphertext,
+            nonce,
             sealed_key: sealed_key.to_vec(),
         })
     }
@@ -333,29 +319,21 @@ impl WrappedContentKey {
     ) -> Result<Zeroizing<[u8; CONTENT_KEY_LEN]>, Error> {
         let shared_secret = recipient
             .decapsulation_key
-            .decapsulate(kem::Ciphertext::from(self.kem_ciphertext.as_slice()))
-            .map_err(|_| Error::Crypto)?;
-
+            .decapsulate(&self.kem_ciphertext)?;
         let wrap_key = derive_wrap_key(
             self.format,
-            shared_secret.as_ref(),
+            &shared_secret[..],
             &recipient.encapsulation_key,
             &self.kem_ciphertext,
         )?;
-        let aead_key =
-            RandomizedNonceKey::new(&AES_256_GCM, &wrap_key[..]).map_err(|_| Error::Crypto)?;
 
-        let nonce = Nonce::try_assume_unique_for_key(&self.nonce).map_err(|_| Error::Crypto)?;
         let mut buffer = Zeroizing::new(self.sealed_key.clone());
-        let plaintext = aead_key
-            .open_in_place(nonce, Aad::from(aad), &mut buffer[..])
-            .map_err(|_| Error::Crypto)?;
-
+        backend::aes_open(&wrap_key, self.nonce, aad, &mut buffer)?;
         let mut key = Zeroizing::new([0u8; CONTENT_KEY_LEN]);
-        if plaintext.len() != CONTENT_KEY_LEN {
+        if buffer.len() != CONTENT_KEY_LEN {
             return Err(Error::Crypto);
         }
-        key.copy_from_slice(plaintext);
+        key.copy_from_slice(&buffer);
         Ok(key)
     }
 
