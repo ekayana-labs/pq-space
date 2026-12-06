@@ -1,0 +1,22 @@
+[package]
+name = "pq-space-wasm"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90.0"
+description = "pq-space sealing for the browser"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pq-space = { path = "..", default-features = false, features = ["pure"] }
+wasm-bindgen = "0.2.130"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[workspace]
