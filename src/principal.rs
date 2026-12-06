@@ -122,6 +122,7 @@ impl Signer for BioSigner {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "aws-lc")]
     use pq_ucan::crypto::ml_dsa::MlDsaKeypair;
     use testresult::TestResult;
 
@@ -157,6 +158,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "aws-lc")]
     #[test]
     fn did_key_still_resolves_through_the_bio_resolver() -> TestResult {
         let classical = Ed25519Keypair::from_seed(&[6u8; 32]);
