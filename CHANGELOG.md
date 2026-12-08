@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
+### Added
+
+- `pure` feature, a RustCrypto backend for targets aws-lc does not build
+  for. It writes the same bytes as the default `aws-lc` backend.
+- `SpaceKeyPair::from_seed` on the `pure` backend.
+- `wasm/`, a browser wrapper with `seal`, `wrap` and `KeyPair`.
+
+### Changed
+
+- aws-lc-rs sits behind the default `aws-lc` feature. A build with
+  `default-features = false` must now name `aws-lc` or `pure`.
+
 ## [0.3.0] - 2026-11-18
 
 ### Added
@@ -110,7 +124,9 @@ First release.
   publish one in a DID document service entry under
   `SPACE_KEY_SERVICE_TYPE`.
 
-[Unreleased]: https://github.com/ekayana-labs/pq-space/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ekayana-labs/pq-space/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ekayana-labs/pq-space/releases/tag/v0.4.0
+[0.3.0]: https://github.com/ekayana-labs/pq-space/releases/tag/v0.3.0
 [0.2.0]: https://github.com/ekayana-labs/pq-space/releases/tag/v0.2.0
 [0.1.2]: https://github.com/ekayana-labs/pq-space/releases/tag/v0.1.2
 [0.1.1]: https://github.com/ekayana-labs/pq-space/releases/tag/v0.1.1

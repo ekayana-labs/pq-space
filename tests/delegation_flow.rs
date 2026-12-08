@@ -1,3 +1,6 @@
+// ML-DSA signing comes with the aws-lc backend.
+#![cfg(feature = "aws-lc")]
+
 //! A researcher's `did:bio` identity delegates read access to a device's
 //! post-quantum `did:key`, with the blob's content key wrapped inside the
 //! same signed UCAN. The device then exercises the grant.

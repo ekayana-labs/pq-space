@@ -19,10 +19,9 @@
 //! cannot be reordered, dropped or cut off at the end without the open
 //! failing.
 
-use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
-use aws_lc_rs::{constant_time, hkdf, rand};
 use zeroize::Zeroizing;
 
+use crate::backend::{self, NONCE_LEN};
 use crate::error::Error;
 use crate::space::CONTENT_KEY_LEN;
 
@@ -42,48 +41,32 @@ const SEALED_CHUNK_LEN: usize = BLOB_CHUNK_LEN + TAG_LEN;
 const KEY_INFO: &[u8] = b"pq-space/v1/blob/key";
 const COMMITMENT_INFO: &[u8] = b"pq-space/v1/blob/commitment";
 
-struct Len(usize);
-
-impl hkdf::KeyType for Len {
-    fn len(&self) -> usize {
-        self.0
-    }
-}
-
 /// A fresh content key from the system's random source. It wipes itself
 /// when dropped.
 pub fn generate_content_key() -> Result<Zeroizing<[u8; CONTENT_KEY_LEN]>, Error> {
     let mut key = Zeroizing::new([0u8; CONTENT_KEY_LEN]);
-    rand::fill(&mut key[..]).map_err(|_| Error::Crypto)?;
+    backend::random(&mut key[..])?;
     Ok(key)
 }
 
 fn derive(
     content_key: &[u8; CONTENT_KEY_LEN],
     salt: &[u8],
-) -> Result<(LessSafeKey, [u8; COMMITMENT_LEN]), Error> {
-    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(content_key);
-
+) -> Result<(Zeroizing<[u8; 32]>, [u8; COMMITMENT_LEN]), Error> {
     let mut key = Zeroizing::new([0u8; 32]);
-    prk.expand(&[KEY_INFO], Len(key.len()))
-        .and_then(|okm| okm.fill(&mut key[..]))
-        .map_err(|_| Error::Crypto)?;
+    backend::hkdf_sha256(salt, content_key, &[KEY_INFO], &mut key[..])?;
     let mut commitment = [0u8; COMMITMENT_LEN];
-    prk.expand(&[COMMITMENT_INFO], Len(COMMITMENT_LEN))
-        .and_then(|okm| okm.fill(&mut commitment))
-        .map_err(|_| Error::Crypto)?;
-
-    let key = UnboundKey::new(&AES_256_GCM, &key[..]).map_err(|_| Error::Crypto)?;
-    Ok((LessSafeKey::new(key), commitment))
+    backend::hkdf_sha256(salt, content_key, &[COMMITMENT_INFO], &mut commitment)?;
+    Ok((key, commitment))
 }
 
 // The key is fresh for every blob, so the nonce only has to be unique
 // within one. It is the chunk's index and the last chunk flag.
-fn nonce(index: u64, last: bool) -> Nonce {
+fn nonce(index: u64, last: bool) -> [u8; NONCE_LEN] {
     let mut bytes = [0u8; NONCE_LEN];
     bytes[3..11].copy_from_slice(&index.to_be_bytes());
     bytes[11] = u8::from(last);
-    Nonce::assume_unique_for_key(bytes)
+    bytes
 }
 
 /// Seal `plaintext` under `content_key`.
@@ -96,7 +79,7 @@ pub fn seal_blob(
     aad: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let mut salt = [0u8; SALT_LEN];
-    rand::fill(&mut salt).map_err(|_| Error::Crypto)?;
+    backend::random(&mut salt)?;
     let (key, commitment) = derive(content_key, &salt)?;
 
     let chunks = plaintext.len().div_ceil(BLOB_CHUNK_LEN).max(1);
@@ -108,19 +91,21 @@ pub fn seal_blob(
 
     // An empty blob is one empty chunk, so it still carries a tag.
     let mut rest = plaintext;
+    let mut buffer = Zeroizing::new(Vec::with_capacity(
+        SEALED_CHUNK_LEN.min(plaintext.len() + TAG_LEN),
+    ));
     for index in 0..chunks {
         let (chunk, tail) = rest.split_at(rest.len().min(BLOB_CHUNK_LEN));
         rest = tail;
-        let start = sealed.len();
-        sealed.extend_from_slice(chunk);
-        let tag = key
-            .seal_in_place_separate_tag(
-                nonce(index as u64, index + 1 == chunks),
-                Aad::from(aad),
-                &mut sealed[start..],
-            )
-            .map_err(|_| Error::Crypto)?;
-        sealed.extend_from_slice(tag.as_ref());
+        buffer.clear();
+        buffer.extend_from_slice(chunk);
+        backend::aes_seal(
+            &key,
+            nonce(index as u64, index + 1 == chunks),
+            aad,
+            &mut buffer,
+        )?;
+        sealed.extend_from_slice(&buffer);
     }
     Ok(sealed)
 }
@@ -154,7 +139,9 @@ pub fn open_blob(
     }
 
     let (key, expected) = derive(content_key, salt)?;
-    constant_time::verify_slices_are_equal(commitment, &expected).map_err(|_| Error::Crypto)?;
+    if !backend::equal(commitment, &expected) {
+        return Err(Error::Crypto);
+    }
 
     let chunks = body.len().div_ceil(SEALED_CHUNK_LEN);
     let mut plaintext = Zeroizing::new(Vec::with_capacity(body.len() - chunks * TAG_LEN));
@@ -162,14 +149,13 @@ pub fn open_blob(
     for (index, chunk) in body.chunks(SEALED_CHUNK_LEN).enumerate() {
         buffer.clear();
         buffer.extend_from_slice(chunk);
-        let opened = key
-            .open_in_place(
-                nonce(index as u64, index + 1 == chunks),
-                Aad::from(aad),
-                &mut buffer[..],
-            )
-            .map_err(|_| Error::Crypto)?;
-        plaintext.extend_from_slice(opened);
+        backend::aes_open(
+            &key,
+            nonce(index as u64, index + 1 == chunks),
+            aad,
+            &mut buffer,
+        )?;
+        plaintext.extend_from_slice(&buffer);
     }
     Ok(std::mem::take(&mut *plaintext))
 }

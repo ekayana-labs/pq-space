@@ -10,7 +10,8 @@
 //!    delegation's `meta` map under [`META_KEY`], so no custody service
 //!    sits in the path.
 //!
-//! ```
+#![cfg_attr(feature = "aws-lc", doc = "```")]
+#![cfg_attr(not(feature = "aws-lc"), doc = "```ignore")]
 //! use pq_space::{space_aad_for, BioResolver, BioSigner, Network, SpaceKeyPair, WrappedContentKey};
 //! use pq_ucan::{
 //!     command::Command,
@@ -49,6 +50,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod backend;
 pub mod blob;
 mod error;
 pub mod principal;
