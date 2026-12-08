@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-09
+
 ### Added
 
 - `BlobSealer` and `BlobOpener` seal and open a blob a piece at a time,
@@ -130,7 +132,8 @@ First release.
   publish one in a DID document service entry under
   `SPACE_KEY_SERVICE_TYPE`.
 
-[Unreleased]: https://github.com/ekayana-labs/pq-space/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/ekayana-labs/pq-space/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/ekayana-labs/pq-space/releases/tag/v0.4.1
 [0.4.0]: https://github.com/ekayana-labs/pq-space/releases/tag/v0.4.0
 [0.3.0]: https://github.com/ekayana-labs/pq-space/releases/tag/v0.3.0
 [0.2.0]: https://github.com/ekayana-labs/pq-space/releases/tag/v0.2.0
