@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `BlobSealer` and `BlobOpener` seal and open a blob a piece at a time,
+  in the same format as `seal_blob`. The browser wrapper exposes them as
+  `Sealer` and `Opener`.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added
