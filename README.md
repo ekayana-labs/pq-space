@@ -75,7 +75,7 @@ pair from a 64 byte seed. A caller that keeps the seed, for example wrapped
 under a passphrase, gets the same key pair on every device.
 
 ```toml
-pq-space = { version = "0.3", default-features = false, features = ["pure"] }
+pq-space = { version = "0.4", default-features = false, features = ["pure"] }
 ```
 
 ## In the browser
