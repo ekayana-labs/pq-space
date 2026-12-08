@@ -28,6 +28,14 @@ fn seal_to(public_key: &[u8], plaintext: &[u8], aad: &[u8]) -> Result<Sealed, Er
     })
 }
 
+fn wrap_for(public_key: &[u8], content_key: &[u8], aad: &[u8]) -> Result<Vec<u8>, Error> {
+    let key: &[u8; 32] = content_key
+        .try_into()
+        .map_err(|_| Error::Encoding("the content key must be 32 bytes"))?;
+    let wrap = WrappedContentKey::wrap(public_key, key, aad)?;
+    codec::encode(&wrap.to_ipld()).map_err(|_| Error::Encoding("could not encode the wrapped key"))
+}
+
 fn content_key_of(pair: &SpaceKeyPair, wrap: &[u8], aad: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(wrapped(wrap)?.unwrap_key(pair, aad)?.to_vec())
 }
@@ -62,6 +70,12 @@ impl Sealed {
 #[wasm_bindgen]
 pub fn seal(public_key: &[u8], plaintext: &[u8], aad: &[u8]) -> Result<Sealed, JsError> {
     seal_to(public_key, plaintext, aad).map_err(js)
+}
+
+/// Wrap a content key to another reader, so they can open the same blob.
+#[wasm_bindgen]
+pub fn wrap(public_key: &[u8], content_key: &[u8], aad: &[u8]) -> Result<Vec<u8>, JsError> {
+    wrap_for(public_key, content_key, aad).map_err(js)
 }
 
 #[wasm_bindgen]
@@ -130,5 +144,14 @@ mod tests {
             .try_into()
             .unwrap();
         assert_eq!(open_blob(&key, blob, AAD).unwrap(), b"research data");
+
+        // The owner wraps that key to another reader, who then opens the same blob
+        let shared = wrap_for(other.encapsulation_key_bytes(), &key, AAD).unwrap();
+        assert_eq!(
+            open_with(&other, &shared, blob, AAD).unwrap(),
+            b"research data"
+        );
+        assert!(open_with(&ours, &shared, blob, AAD).is_err());
+        assert!(wrap_for(other.encapsulation_key_bytes(), &key[..31], AAD).is_err());
     }
 }
