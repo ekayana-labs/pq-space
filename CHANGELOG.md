@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `pure` feature, a RustCrypto backend for targets aws-lc does not build
+  for. It writes the same bytes as the default `aws-lc` backend.
+- `SpaceKeyPair::from_seed` on the `pure` backend.
+- `wasm/`, a browser wrapper with `seal`, `wrap` and `KeyPair`.
+
 ## [0.3.0] - 2026-11-18
 
 ### Added
