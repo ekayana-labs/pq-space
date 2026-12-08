@@ -14,7 +14,8 @@ ML-KEM-1024 and delegates the wrap inside the UCAN itself.
 
 Built on [pq-ucan] for UCAN 1.0 delegation, invocation and proof chain
 validation, and on [did-bio-core] for `did:bio` identities. The post-quantum
-cryptography is FIPS 203 and 204 through [aws-lc-rs].
+cryptography is FIPS 203 and 204, through [aws-lc-rs] by default or through
+the RustCrypto crates where aws-lc does not build.
 
 ## The idea
 
@@ -56,6 +57,38 @@ The crate level example and
 A researcher delegates to a device that holds post-quantum keys, and the
 device exercises the grant through a validated chain.
 
+## Backends
+
+Two features pick where the cryptography comes from.
+
+| Feature | Cryptography | Use it for |
+|---|---|---|
+| `aws-lc` (default) | [aws-lc-rs] | Servers and native tools |
+| `pure` | RustCrypto `ml-kem`, `aes-gcm`, `hkdf` and `sha2` | Targets aws-lc does not build for, such as `wasm32-unknown-unknown` |
+
+Both write the same bytes, and [`tests/interop.rs`](tests/interop.rs) opens
+with one what the other sealed. With both enabled, `aws-lc` is used.
+ML-DSA `did:key` principals need `aws-lc`.
+
+`pure` on its own adds `SpaceKeyPair::from_seed`, which derives the key
+pair from a 64 byte seed. A caller that keeps the seed, for example wrapped
+under a passphrase, gets the same key pair on every device.
+
+```toml
+pq-space = { version = "0.3", default-features = false, features = ["pure"] }
+```
+
+## In the browser
+
+[`wasm/`](wasm) wraps the `pure` backend for JavaScript. `seal` encrypts
+bytes to a public key and returns the blob with its wrapped key, `wrap`
+wraps an existing content key for another reader, and `KeyPair.fromSeed`
+gives `open` and `contentKey`. It is not published to crates.io.
+
+```sh
+cd wasm && wasm-pack build --target web --release
+```
+
 ## Publishing the encapsulation key
 
 A wrapper needs the recipient's encapsulation key before it can wrap
@@ -73,6 +106,8 @@ be reordered, dropped or cut off at the end. The header carries a salt and
 a commitment to the key, both derived with HKDF-SHA256. AES-GCM does not
 commit to its key on its own, and the commitment makes a blob open under
 one content key only.
+
+![How a file is sealed and its key wrapped](docs/sealing.svg)
 
 ## Encodings
 
@@ -98,7 +133,7 @@ and an owned subject has no key in its identifier at all. Where that
 matters, resolve the DID document through `did-bio-core` and build a
 resolver on it.
 
-pq-ucan's `ml-dsa` feature is enabled, so ML-DSA-44 and ML-DSA-65
+The `aws-lc` feature enables pq-ucan's `ml-dsa`, so ML-DSA-44 and ML-DSA-65
 `did:key` principals resolve as well. The tests and examples use
 ML-DSA-87.
 
