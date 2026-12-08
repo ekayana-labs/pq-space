@@ -51,6 +51,7 @@ Delegating a content key takes three steps.
 | `SpaceKeyPair` | A recipient's ML-KEM-1024 key pair, with helpers to generate it, persist it and publish its encapsulation key |
 | `WrappedContentKey` | `ML-KEM-1024 -> HKDF-SHA256 -> AES-256-GCM` wrap of a content key, with IPLD encoding, `meta` helpers and `rewrap` for sharing onward |
 | `seal_blob`, `open_blob` | AES-256-GCM over 64 KiB chunks under a content key, with a key commitment |
+| `BlobSealer`, `BlobOpener` | The same blob sealed or opened a piece at a time |
 
 The crate level example and
 [`tests/delegation_flow.rs`](tests/delegation_flow.rs) show the whole flow.
